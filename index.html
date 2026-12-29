@@ -460,7 +460,7 @@ details.task-det summary {
         <div class="top-sub" id="topMeta">Loading benchmark stats...</div>
       </div>
       <div class="top-actions">
-        <button class="btn" id="btnPauseAll">⏸ 全部暂停</button>
+        <button class="btn primary" id="btnAutoplay">▶ 自动播放：开</button>
         <button class="btn" id="btnLayout">⊞ 切换单栏/双栏</button>
         <button class="btn" id="btnTheme">🌓 浅色/深色</button>
       </div>
@@ -470,7 +470,7 @@ details.task-det summary {
 
     <div class="result-bar">
       <div id="resultCount">显示中...</div>
-      <div style="font-size:11.5px;color:var(--text-3)">提示：点击每题右上角「▶ 同步播放」可同时对比输入与两模型成片</div>
+      <div style="font-size:11.5px;color:var(--text-3)">提示：视口内视频默认静音自动循环播放（点击右下角喇叭开声，点「↻ 同步重播」对齐从头播）</div>
     </div>
 
     <section class="cards" id="cards"></section>
@@ -492,6 +492,7 @@ const state = {
   group: "ALL",
   search: "",
   limit: 24,
+  autoplay: true,
 };
 
 function esc(s) {
@@ -589,7 +590,7 @@ function buildInputPane(t) {
 
   if (vids.length > 0) {
     const v0 = vids[0];
-    inner += `<div class="video-wrap"><video class="sync-vid" controls playsinline loop preload="none" ${v0.poster ? `poster="${esc(v0.poster)}"` : ""} src="${esc(v0.src)}"></video></div>`;
+    inner += `<div class="video-wrap"><video class="sync-vid" controls autoplay muted playsinline loop preload="metadata" ${v0.poster ? `poster="${esc(v0.poster)}"` : ""} src="${esc(v0.src)}"></video></div>`;
     if (vids.length > 1 || imgs.length > 0 || auds.length > 0) {
       inner += `<div class="inp-body" style="min-height:auto;padding:6px 8px">`;
       if (vids.length > 1) {
@@ -654,7 +655,7 @@ function buildModelPane(t, modelKey, displayName, cls) {
         <span class="pane-meta">${fmtMin(r.wall_s)} · $${(r.cost_usd||0).toFixed(2)} · ${r.num_snapshots||0}版</span>
       </div>
       <div class="video-wrap">
-        <video class="sync-vid" controls playsinline loop preload="none" ${r.poster ? `poster="${esc(r.poster)}"` : ""} src="${esc(r.video)}"></video>
+        <video class="sync-vid" controls autoplay muted playsinline loop preload="metadata" ${r.poster ? `poster="${esc(r.poster)}"` : ""} src="${esc(r.video)}"></video>
       </div>
       <div class="pane-ft">
         <span>${svrHtml}</span>
@@ -700,7 +701,7 @@ function buildCardHtml(t, inModal = false) {
           ${t.why_zh ? `<div class="card-why">${esc(t.why_zh)}</div>` : ""}
         </div>
         <div class="card-ctrls">
-          <button class="btn primary" onclick="syncPlayCard(this)">▶ 同步播放</button>
+          <button class="btn primary" onclick="syncPlayCard(this)">↻ 同步重播</button>
           ${modalBtn}
         </div>
       </div>
@@ -730,11 +731,41 @@ function buildCardHtml(t, inModal = false) {
   `;
 }
 
+let vidObserver = null;
+function bindAutoplayObserver() {
+  if (vidObserver) vidObserver.disconnect();
+  const vids = Array.from(document.querySelectorAll("#cards video.sync-vid"));
+  if (!state.autoplay) {
+    vids.forEach(v => v.pause());
+    return;
+  }
+  if ("IntersectionObserver" in window) {
+    vidObserver = new IntersectionObserver(entries => {
+      for (const e of entries) {
+        const v = e.target;
+        if (e.isIntersecting && state.autoplay && !document.getElementById("modal").classList.contains("open")) {
+          v.muted = true;
+          v.play().catch(() => {});
+        } else {
+          v.pause();
+        }
+      }
+    }, { rootMargin: "120px 0px", threshold: 0.1 });
+    vids.forEach(v => {
+      v.muted = true;
+      vidObserver.observe(v);
+    });
+  } else {
+    vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
+  }
+}
+
 function renderCards() {
   const list = getFilteredTasks();
   const shown = list.slice(0, state.limit);
   document.getElementById("resultCount").textContent = `当前筛选命中 ${list.length} 题（已展示 ${shown.length} 题）`;
   document.getElementById("cards").innerHTML = shown.map(t => buildCardHtml(t, false)).join("");
+  bindAutoplayObserver();
 
   const pager = document.getElementById("pager");
   if (shown.length < list.length) {
@@ -753,24 +784,20 @@ window.syncPlayCard = function(btn) {
   const card = btn.closest(".card");
   const vids = Array.from(card.querySelectorAll("video.sync-vid"));
   if (!vids.length) return;
-  const anyPlaying = vids.some(v => !v.paused && !v.ended);
-  if (anyPlaying) {
-    vids.forEach(v => v.pause());
-    btn.textContent = "▶ 同步播放";
-  } else {
-    // Pause other cards first for crisp audio/perf
-    document.querySelectorAll("video").forEach(v => { if (!card.contains(v)) v.pause(); });
-    vids.forEach(v => { v.currentTime = 0; v.play().catch(() => {}); });
-    btn.textContent = "⏸ 暂停本组";
-  }
+  vids.forEach(v => { v.currentTime = 0; v.play().catch(() => {}); });
 };
 
 window.openLightbox = function(tid) {
   const t = DATA.tasks.find(x => x.id === tid);
   if (!t) return;
-  document.querySelectorAll("video").forEach(v => v.pause());
+  document.querySelectorAll("#cards video").forEach(v => v.pause());
   document.getElementById("modalBody").innerHTML = buildCardHtml(t, true);
   document.getElementById("modal").classList.add("open");
+  document.querySelectorAll("#modalBody video.sync-vid").forEach(v => {
+    v.muted = true;
+    v.currentTime = 0;
+    v.play().catch(() => {});
+  });
 };
 
 window.openImg = function(src, title) {
@@ -787,6 +814,7 @@ window.openImg = function(src, title) {
 window.closeModal = function() {
   document.getElementById("modal").classList.remove("open");
   document.getElementById("modalBody").innerHTML = "";
+  bindAutoplayObserver();
 };
 document.getElementById("modal").addEventListener("click", e => {
   if (e.target.id === "modal") closeModal();
@@ -806,8 +834,12 @@ document.getElementById("qSearch").addEventListener("input", e => {
   state.limit = 24;
   renderCards();
 });
-document.getElementById("btnPauseAll").onclick = () => {
-  document.querySelectorAll("video, audio").forEach(m => m.pause());
+document.getElementById("btnAutoplay").onclick = () => {
+  state.autoplay = !state.autoplay;
+  const b = document.getElementById("btnAutoplay");
+  b.textContent = state.autoplay ? "▶ 自动播放：开" : "⏸ 自动播放：关";
+  b.classList.toggle("primary", state.autoplay);
+  bindAutoplayObserver();
 };
 document.getElementById("btnTheme").onclick = () => {
   const cur = document.documentElement.getAttribute("data-theme");
